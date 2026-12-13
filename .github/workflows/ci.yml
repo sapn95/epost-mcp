@@ -100,7 +100,7 @@ jobs:
         with:
           persist-credentials: false
       - name: actionlint
-        uses: raven-actions/actionlint@v2.2.0
+        uses: raven-actions/actionlint@v2.3.0
         env:
           # shellcheck's info and style notes are advisory here; a warning or
           # worse blocks. The same setting in every repository, so the same
