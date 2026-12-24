@@ -759,9 +759,9 @@ async function letterInWindow(listing, id) {
 // otherwise had no way back to the words. Filing, deleting and the read
 // status stay inbox-only. null when the API is unavailable; {} when the id is
 // in neither place.
-// The id goes into a URL path; the tools check it against LETTER_ID first,
-// because one with a slash or a dot-dot in it could reach another endpoint
-// with the same bearer token.
+// The id goes into a URL path; the dispatcher checks it against LETTER_ID
+// before any tool runs, because one with a slash or a dot-dot in it could reach
+// another endpoint with the same bearer token.
 async function letterForReading(id) {
   const inbox = await apiListLetters(INBOX_WINDOW);
   if (!inbox) return null;
@@ -1763,6 +1763,11 @@ const TOOLS = [
   { name: 'epost_move_to_folder', description: 'File a Storage document into a custom folder (addressed by index in the loaded My-Documents list, or by a text substring such as a date). Pass remove_from to re-file: the old folder is unticked in the same sheet, which is the only way to empty a folder that holds the document\'s only membership. ePost documents can belong to several folders, so this ADDS the folder membership: it is idempotent (no-op if already filed there) and removes nothing unless remove_from says which. Note: filing a document bumps it to the top of the "Last used" order, so re-list before addressing the next one by index.', inputSchema: { type: 'object', properties: { index: { type: 'number', minimum: 0 }, title: { type: 'string' }, folder: { type: 'string' }, remove_from: { type: 'string', description: 'folder to drop in the same step (re-file)' } }, required: ['folder'] } },
 ];
 
+// The tools whose schema says they cannot do without a letter_id. Read off the
+// schemas rather than listed a second time, so a tool added later is in it
+// by declaring what it needs.
+const NEEDS_LETTER_ID = new Set(TOOLS.filter(t => t.inputSchema.required?.includes('letter_id')).map(t => t.name));
+
 const server = new Server({ name: PKG.name, version: PKG.version }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: TOOLS }));
 
@@ -1801,6 +1806,24 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
   };
 
   try {
+    // A letter_id ends up in the path of a request that carries the account's
+    // token, and new URL() resolves what it is given: "x/../inbox-2" is
+    // inbox-2, "../archives/directories" is another endpoint, and a "?" or a
+    // "#" cuts off whatever was meant to follow the id. Two tools checked
+    // that. The other six sent what they were handed, so a delete confirmed
+    // for one letter removed a different one and reported the first as gone,
+    // and a blank id made it a DELETE on the collection itself. A letter is
+    // text a stranger wrote and this server reads letters to a model, so the
+    // id is checked here, once, before any tool sees it.
+    // null and the empty string are how a client leaves a property unused,
+    // and the tools that can do without an id go on reading them that way.
+    const id = args.letter_id;
+    if (NEEDS_LETTER_ID.has(name) && (id == null || (typeof id === 'string' && !id.trim()))) {
+      return text({ error: 'letter_id is required: this tool addresses one letter by its id, over the API' });
+    }
+    if (id != null && id !== '' && !(typeof id === 'string' && LETTER_ID.test(id))) {
+      return text({ error: `"${String(id).slice(0, 60)}" is not a letter id` });
+    }
     if (name === 'epost_status') {
       const status = await ensureSession(await p());
       await saveState();
@@ -1904,8 +1927,6 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
       }
     }
     if (name === 'epost_letter_text') {
-      if (typeof args.letter_id !== 'string' || !args.letter_id.trim()) return text({ error: 'letter_id is required: the text is read over the API, which addresses letters by id' });
-      if (!LETTER_ID.test(args.letter_id)) return text({ error: `"${String(args.letter_id).slice(0, 60)}" is not a letter id` });
       // A number from a client is not a number until checked: see pingen-mcp's
       // list limit, which once let a string add query parameters.
       const max = Math.min(100_000, Math.max(1000, Math.trunc(Number(args.max_chars)) || 20_000));
@@ -1931,8 +1952,6 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
       return text({ transport: 'api', id: l.id, location: found.location, description: l.description, received: l.receivedDateTime, chars: clean.length, truncated: clean.length > max, text: clean.slice(0, max) });
     }
     if (name === 'epost_letter_pdf') {
-      if (typeof args.letter_id !== 'string' || !args.letter_id.trim()) return text({ error: 'letter_id is required: the PDF is read over the API, which addresses letters by id' });
-      if (!LETTER_ID.test(args.letter_id)) return text({ error: `"${String(args.letter_id).slice(0, 60)}" is not a letter id` });
       const found = await letterForReading(args.letter_id);
       if (!found) return text({ error: 'epost_letter_pdf needs the public API and it is unavailable', hint: redact(apiWhy() || 'configure an API password or key') });
       const l = found.letter;

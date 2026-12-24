@@ -336,6 +336,74 @@ describe('safety', () => {
     assert.ok(!blob.includes(TOKEN), 'token must not surface');
     assert.match(data.swissid_user, /\*\*\*/, 'the account is masked');
   });
+
+  // Every tool that takes a letter_id, with what else it needs to get as far
+  // as using it.
+  const takesLetterId = dir => [
+    ['epost_get_letter', {}],
+    ['epost_restore_letter', {}],
+    ['epost_delete_letter', { confirm: true }],
+    ['epost_download_thumbnail', { output_path: join(dir, 'thumbnail.png') }],
+    ['epost_download_letter', { output_dir: dir }],
+    ['epost_store_letter', { folder: 'Example_Alpha' }],
+    ['epost_read_storage_document', { output_dir: dir }],
+    ['epost_letter_text', {}],
+    ['epost_letter_pdf', {}],
+  ];
+
+  test('an id that would change the request path is refused by every tool, and nothing is sent', async () => {
+    // The id goes into the path of a request that carries the account's token.
+    // Only the two reading tools checked it. Through the others
+    // "no-such-letter/../inbox-1" with confirm:true deleted inbox-1 and
+    // reported the other name as deleted, "../archives/directories" read a
+    // different endpoint back to the caller, and a "?" or "#" dropped the
+    // /restore or /thumbnail that was meant to follow.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-id-'));
+    const inbox = mock.state.inbox.map(l => l.id);
+    const trash = mock.state.deleted.map(l => l.id);
+    for (const [tool, rest] of takesLetterId(dir)) {
+      for (const id of ['no-such-letter/../inbox-1', '../archives/directories', '../../../core/latest/token?x=', 'inbox-1?x=1', 'inbox-1#', '..', 'inbox 1', 'a'.repeat(129), 7]) {
+        const sent = mock.state.calls.length;
+        const { data, raw } = await srv.call(tool, { ...rest, letter_id: id });
+        assert.match(data.error || '', /is not a letter id/, `${tool} ${id}: ${raw.slice(0, 160)}`);
+        assert.equal(mock.state.calls.length, sent, `${tool} ${id}: ${mock.state.calls.slice(sent).join(', ')}`);
+      }
+    }
+    assert.deepEqual(mock.state.inbox.map(l => l.id), inbox, 'the inbox is as it was');
+    assert.deepEqual(mock.state.deleted.map(l => l.id), trash, 'and so is the trash');
+    assert.deepEqual(readdirSync(dir), [], 'and nothing was written');
+  });
+
+  test('a tool that needs a letter id and gets none says so, and sends nothing', async () => {
+    // With a blank the path ended at /epost/v2/letters/, so a confirmed delete
+    // went out as a DELETE on the collection. What a service makes of that is
+    // not something to find out on somebody's letterbox.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-id-'));
+    const needsOne = ['epost_get_letter', 'epost_restore_letter', 'epost_delete_letter', 'epost_download_thumbnail', 'epost_letter_text', 'epost_letter_pdf'];
+    for (const [tool, rest] of takesLetterId(dir).filter(([tool]) => needsOne.includes(tool))) {
+      for (const id of [undefined, null, '', '   ']) {
+        const sent = mock.state.calls.length;
+        const { data, raw } = await srv.call(tool, { ...rest, letter_id: id });
+        assert.match(data.error || '', /letter_id is required/, `${tool} ${JSON.stringify(id)}: ${raw.slice(0, 160)}`);
+        assert.equal(mock.state.calls.length, sent, `${tool} ${JSON.stringify(id)}: ${mock.state.calls.slice(sent).join(', ')}`);
+      }
+    }
+  });
+
+  test('an id of the shape the service uses is still taken, and an unused one is still unused', async () => {
+    // The check must not cost the tools their ids: a UUID, and the words with
+    // dashes the mock uses. And null or "" beside an index is a property a
+    // client left empty, not a letter id that failed the check.
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const { data } = await srv.call('epost_get_letter', { letter_id: uuid });
+    assert.match(data.error, /not found/, 'the service was asked and said no');
+    assert.ok(mock.state.calls.includes(`GET /epost/v2/letters/${uuid}`), 'the id went out as it was given');
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-id-'));
+    for (const unused of [null, '']) {
+      const got = await srv.call('epost_download_letter', { index: 0, letter_id: unused, output_dir: dir });
+      assert.ok(got.data.saved, `index 0 beside letter_id ${JSON.stringify(unused)}: ${got.raw.slice(0, 160)}`);
+    }
+  });
 });
 
 describe('transport selection', () => {
