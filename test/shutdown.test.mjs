@@ -41,3 +41,33 @@ test('a client that disconnects takes the server and its browser down with it', 
   await new Promise(r => { setTimeout(r, 1500); });
   assert.equal(onProfile(), '', 'a browser is still running on the profile');
 });
+
+test('a browser that has gone away is started again by the next call', { timeout: 120000 }, async () => {
+  // The other way round: the browser leaves and the server stays. Chrome
+  // crashes, is quit, or the window the login left open is closed. The server
+  // held on to the dead browser and answered every later call with
+  // Playwright's "has been closed" until somebody restarted it.
+  const srv = await startServer({
+    EPOST_TRANSPORT: 'browser',
+    EPOST_APP_URL: portal.base,
+    EPOST_PROFILE: profile,
+    EPOST_WAIT_SCALE: process.env.EPOST_WAIT_SCALE || '0.08',
+    ...(existsSync(CHROME) ? { EPOST_BROWSER: CHROME } : {}),
+  }, { timeout: 90000 });
+  try {
+    assert.equal((await srv.call('epost_status')).data.status, 'ok');
+    assert.notEqual(onProfile(), '', 'the browser should be running before it is killed');
+    // Killed, not closed: nothing gets to tidy up, as in a crash.
+    spawnSync('pkill', ['-9', '-f', profile]);
+    for (let i = 0; i < 100 && onProfile() !== ''; i++) await new Promise(r => { setTimeout(r, 100); });
+    assert.equal(onProfile(), '', 'the browser could not be killed, so nothing was tested');
+    await new Promise(r => { setTimeout(r, 1000); });   // let the server notice
+    for (const n of ['first', 'second']) {
+      const again = await srv.call('epost_status');
+      assert.equal(again.data.status, 'ok', `the ${n} call after the browser went: ${again.raw.slice(0, 200)}`);
+    }
+    assert.notEqual(onProfile(), '', 'no browser was started again');
+  } finally {
+    await srv.disconnect();
+  }
+});
