@@ -32,7 +32,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { chromium } from 'playwright';
-import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, chmodSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
+import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, chmodSync, statSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
@@ -255,10 +255,19 @@ async function saveState() {
     // A session cookie is password-equivalent: whoever reads this file is
     // logged in as the account. It was written with the process umask, which on
     // a normal machine means every local user could read it.
+    //
+    // What gets tightened is the file, never what holds it. EPOST_STATE may
+    // name a file in a home directory or in a folder shared with a group, and
+    // the chmod that used to follow here took that directory away from
+    // everybody else; with /dev/null as the path, run as root, it was /dev. A
+    // directory made here is private from the start, and one that was already
+    // there keeps its mode. The file is created 0600 before the browser writes
+    // into it, so there is no moment in which it can be read, and only a
+    // regular file is chmodded afterwards: a device is not ours to change.
     mkdirSync(dirname(STATE), { recursive: true, mode: 0o700 });
-    chmodSync(dirname(STATE), 0o700);
+    closeSync(openSync(STATE, 'a', 0o600));
     await ctx.storageState({ path: STATE });
-    chmodSync(STATE, 0o600);
+    if (statSync(STATE).isFile()) chmodSync(STATE, 0o600);
   } catch { /* best effort */ }
 }
 

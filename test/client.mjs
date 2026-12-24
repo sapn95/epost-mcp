@@ -4,10 +4,19 @@ import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), '..', 'index.js');
 
 export async function startServer(env = {}, { timeout = 15000 } = {}) {
+  // A state file of its own for every server, in a directory nothing else
+  // lives in. This used to be /dev/null, on the idea that nothing is kept
+  // there. The server does more with the path than write to it: it sets the
+  // mode of the file it saved, and at the time also of the directory around
+  // it. As root, in a container say, that was a chmod of /dev and of
+  // /dev/null, and the machine was broken for every other process on it.
+  const scratch = mkdtempSync(join(tmpdir(), 'epost-test-state-'));
   const child = spawn(process.execPath, [ENTRY], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {
@@ -15,10 +24,13 @@ export async function startServer(env = {}, { timeout = 15000 } = {}) {
       // Never let a test reach the real service or a real browser.
       EPOST_SWISSID_USER: 'test@example.invalid',
       EPOST_API_PASSWORD: 'test-password',
-      EPOST_STATE: '/dev/null',
+      EPOST_STATE: join(scratch, 'state.json'),
       ...env,
     },
   });
+  // Removed once the server has gone, so that it cannot write the file again
+  // afterwards and leave the directory behind.
+  child.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
   let stderr = '';
   child.stderr.on('data', d => { stderr += d.toString(); });
 

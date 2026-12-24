@@ -7,13 +7,13 @@ import { test, before, after, describe } from 'node:test';
 
 const SLOW = { timeout: 120000 };   // per-test budget for anything driving a browser
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { start } from './fixture-portal.mjs';
 import { startServer } from './client.mjs';
 
-let portal, srv, profile;
+let portal, srv, profile, stateDir;
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
 before(async () => {
@@ -21,10 +21,15 @@ before(async () => {
   // A fresh profile per run, removed afterwards: a leftover profile keeps a
   // SingletonLock and the next run then cannot start a browser at all.
   profile = mkdtempSync(join(tmpdir(), 'epost-test-profile-'));
+  // The session file goes into a directory that was there before the server
+  // and that others may enter, as a home directory or a shared folder is.
+  stateDir = mkdtempSync(join(tmpdir(), 'epost-test-shared-'));
+  chmodSync(stateDir, 0o755);
   srv = await startServer({
     EPOST_TRANSPORT: 'browser',
     EPOST_APP_URL: portal.base,
     EPOST_PROFILE: profile,
+    EPOST_STATE: join(stateDir, 'state.json'),
     // The pauses in the automation are sized for the portal's repaints. This
     // fixture has none worth waiting for, and waiting for them anyway was most
     // of what a run of this file spent its time on. Overridable, because the
@@ -40,6 +45,7 @@ after(async () => {
   await portal?.close();
   await new Promise(r => setTimeout(r, 1500));   // let the browser go before removing its profile
   rmSync(profile, { recursive: true, force: true });
+  rmSync(stateDir, { recursive: true, force: true });
 });
 
 describe('portal automation', () => {
@@ -242,6 +248,19 @@ describe('portal automation', () => {
   test('reports the session state', SLOW, async () => {
     const { data } = await srv.call('epost_status');
     assert.equal(data.status, 'ok', 'the fixture presents a reachable letterbox');
+  });
+
+  test('saving the session makes the file private and leaves its directory as it was', SLOW, async () => {
+    // EPOST_STATE may name a file in a directory the person shares with
+    // others or keeps other things in. The save used to set that directory to
+    // 0700 as well, which shut everybody else out of a home directory or a
+    // group folder for the sake of one file in it.
+    const state = join(stateDir, 'state.json');
+    await srv.call('epost_status');
+    assert.ok(existsSync(state), 'the session was never saved, so nothing here was checked');
+    const mode = p => (statSync(p).mode & 0o777).toString(8);
+    assert.equal(mode(state), '600', 'the session file is the secret, and it is private');
+    assert.equal(mode(stateDir), '755', 'a directory that was already there keeps its mode');
   });
 
   test('downloads every letter in one go', SLOW, async () => {
