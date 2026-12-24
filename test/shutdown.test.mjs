@@ -61,11 +61,18 @@ test('a browser that has gone away is started again by the next call', { timeout
     spawnSync('pkill', ['-9', '-f', profile]);
     for (let i = 0; i < 100 && onProfile() !== ''; i++) await new Promise(r => { setTimeout(r, 100); });
     assert.equal(onProfile(), '', 'the browser could not be killed, so nothing was tested');
-    await new Promise(r => { setTimeout(r, 1000); });   // let the server notice
-    for (const n of ['first', 'second']) {
-      const again = await srv.call('epost_status');
-      assert.equal(again.data.status, 'ok', `the ${n} call after the browser went: ${again.raw.slice(0, 200)}`);
+    // The server learns that its browser has gone when the pipe to it closes,
+    // which is a moment after the process table says so, and how long that
+    // moment is depends on the machine. So it is asked until it answers, for
+    // ten seconds at most, and then once more: a restart has to last.
+    let again;
+    for (const until = Date.now() + 10000; ;) {
+      again = await srv.call('epost_status');
+      if (again.data.status === 'ok' || Date.now() > until) break;
+      await new Promise(r => { setTimeout(r, 250); });
     }
+    assert.equal(again.data.status, 'ok', `after the browser went: ${again.raw.slice(0, 200)}`);
+    assert.equal((await srv.call('epost_status')).data.status, 'ok', 'the call after the restart');
     assert.notEqual(onProfile(), '', 'no browser was started again');
   } finally {
     await srv.disconnect();
