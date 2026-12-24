@@ -7,7 +7,8 @@ import { test, before, after, describe } from 'node:test';
 
 const SLOW = { timeout: 120000 };   // per-test budget for anything driving a browser
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { start } from './fixture-portal.mjs';
@@ -261,6 +262,48 @@ describe('portal automation', () => {
     const mode = p => (statSync(p).mode & 0o777).toString(8);
     assert.equal(mode(state), '600', 'the session file is the secret, and it is private');
     assert.equal(mode(stateDir), '755', 'a directory that was already there keeps its mode');
+  });
+
+  test('the session goes into a file of its own: not through a link, and not into a pipe', SLOW, async () => {
+    // With the directory left open to others, what sits at the path is no
+    // longer only what this server put there. Handing the path to the
+    // browser wrote the session into whatever it found: through a link into
+    // another file, which was overwritten, or into something that is no file
+    // at all. A file that belongs to somebody else is refused in the same
+    // place; that takes a second user to show and is not tried here.
+    const state = join(stateDir, 'state.json');
+    const elsewhere = mkdtempSync(join(tmpdir(), 'epost-test-elsewhere-'));
+    const mode = p => (lstatSync(p).mode & 0o777).toString(8);
+    try {
+      const notes = join(elsewhere, 'notes.txt');
+      writeFileSync(notes, 'not a session');
+      rmSync(state, { force: true });
+      symlinkSync(notes, state);
+      assert.equal((await srv.call('epost_status')).data.status, 'ok');
+      assert.equal(readFileSync(notes, 'utf8'), 'not a session', 'the file behind the link was written over');
+      assert.ok(lstatSync(state).isSymbolicLink(), 'the link itself was replaced');
+
+      // A pipe with somebody reading at the other end, so that opening it
+      // works and only the look at what was opened can keep the session out.
+      rmSync(state, { force: true });
+      assert.equal(spawnSync('mkfifo', ['-m', '644', state]).status, 0, 'mkfifo is needed for this test');
+      const reader = openSync(state, constants.O_RDONLY | constants.O_NONBLOCK);
+      try {
+        assert.equal((await srv.call('epost_status')).data.status, 'ok');
+        let got = 0;
+        try { got = readSync(reader, Buffer.alloc(65536)); } catch (e) { if (e.code !== 'EAGAIN') throw e; }
+        assert.equal(got, 0, 'the session was written into the pipe');
+        assert.equal(mode(state), '644', 'the mode of something that is not a state file was changed');
+      } finally { closeSync(reader); }
+    } finally {
+      rmSync(state, { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+    // With the path free again the session is saved as before.
+    assert.equal((await srv.call('epost_status')).data.status, 'ok');
+    assert.ok(lstatSync(state).isFile(), 'the session was not saved once the path was free');
+    assert.equal(mode(state), '600');
+    assert.ok(JSON.parse(readFileSync(state, 'utf8')).cookies, 'what was saved is not a session');
   });
 
   test('downloads every letter in one go', SLOW, async () => {

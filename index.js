@@ -32,7 +32,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { chromium } from 'playwright';
-import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, chmodSync, statSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
+import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, chmodSync, openSync, writeSync, fchmodSync, fstatSync, ftruncateSync, closeSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
@@ -261,14 +261,48 @@ async function saveState() {
     // the chmod that used to follow here took that directory away from
     // everybody else; with /dev/null as the path, run as root, it was /dev. A
     // directory made here is private from the start, and one that was already
-    // there keeps its mode. The file is created 0600 before the browser writes
-    // into it, so there is no moment in which it can be read, and only a
-    // regular file is chmodded afterwards: a device is not ours to change.
+    // there keeps its mode.
     mkdirSync(dirname(STATE), { recursive: true, mode: 0o700 });
-    closeSync(openSync(STATE, 'a', 0o600));
-    await ctx.storageState({ path: STATE });
-    if (statSync(STATE).isFile()) chmodSync(STATE, 0o600);
-  } catch { /* best effort */ }
+    writeState(JSON.stringify(await ctx.storageState(), null, 2));
+  } catch (e) {
+    // Best effort, but not without a trace: the answer to a login says where
+    // the session is cached whether or not this worked.
+    if (DEBUG) console.error('[state] session not saved:', e.code || e.message);
+  }
+}
+
+// The session goes into a regular file that belongs to this user, through the
+// descriptor that was checked, and into nothing else.
+//
+// The directory is no longer closed around the file, so the file has to look
+// after itself. Handing the browser the path let it write into whatever was
+// there: a file another user had put in a shared folder (the session was
+// theirs to read, and the chmod that followed failed where nobody saw it), or
+// a link to some other file of ours, which was then overwritten. So the path
+// is opened here, once, without following a link and without waiting on a
+// pipe nobody reads, and what was opened is looked at before a byte is
+// written: a device or a pipe is not a state file and is left as it is, a
+// file that is not ours is refused, and one that is ours is 0600 before the
+// session is in it.
+function writeState(json) {
+  const fd = openSync(STATE, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return;
+    // Asked outright, not left to fchmod to refuse: root may chmod any file.
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error('the state file belongs to another user');
+    }
+    fchmodSync(fd, 0o600);
+    ftruncateSync(fd, 0);
+    const bytes = Buffer.from(json, 'utf8');
+    let off = 0;
+    while (off < bytes.length) {
+      const n = writeSync(fd, bytes, off, bytes.length - off);
+      if (!n) throw new Error(`write stalled at ${off}/${bytes.length} bytes`);
+      off += n;
+    }
+  } finally { closeSync(fd); }
 }
 
 // --- credentials -----------------------------------------------------------
