@@ -66,6 +66,16 @@ const sheet = () => `
 // page renders it a beat later, which is the whole reason the assisted login is
 // supposed to look more than once. Served only while state.loginFlow is on, so
 // the tests that want the dashboard still get one.
+//
+// state.loginPerson is the step after it, the one only a person can take. Once
+// the e-mail is handed on, the page waits for this promise as the real one
+// waits for the fingerprint, and when it is kept that page goes on to the
+// letterbox, with a session. Only that page: one that was loaded anew in the
+// meantime has asked for nothing and stays where it is, which is what becomes
+// of a login whose window is sent back to the start under the person's hands.
+// state.loginPages counts how often the form was served. A login that had to
+// wait could only ever run out here, so one that something else had undone
+// looked like any other.
 const LOGIN_FIELD_DELAY = 3000;
 
 // How long the portal takes to answer the postback a confirm click kicks off.
@@ -91,7 +101,9 @@ const loginEmailPage = () => `<!doctype html><html><head><meta charset="utf-8"><
   setTimeout(function () {
     document.getElementById('form').innerHTML = '<input type="email" id="u"><button id="w">Weiter</button>';
     document.getElementById('w').onclick = function () {
-      fetch('/login-email-submitted?v=' + encodeURIComponent(document.getElementById('u').value));
+      fetch('/login-email-submitted?v=' + encodeURIComponent(document.getElementById('u').value))
+        .then(function (r) { return r.text(); })
+        .then(function (next) { if (next) location.href = next; });
     };
   }, ${LOGIN_FIELD_DELAY});
 </script>
@@ -153,6 +165,7 @@ export function start() {
   // opened. Nothing here could produce it, so the read could never be caught
   // answering out of a detail that was never on screen.
   const state = {
+    loginPages: 0, loginPerson: null,
     stored: [], moved: [], detailOpened: [], created: [], refuseCommit: false, sheetStuck: false,
     loginFlow: false, loginEmails: [], commitDelayMs: 0, createDelayMs: 0, slowPostback: false,
     detailStuck: false, detailOverlay: false, slowDetail: false, slowDownload: false,
@@ -302,9 +315,16 @@ ${sheet()}
     }
     if (u.pathname === '/login-email-submitted') {
       state.loginEmails.push(u.searchParams.get('v'));
-      res.writeHead(204); return res.end();
+      if (!state.loginPerson) { res.writeHead(204); return res.end(); }
+      return state.loginPerson.then(() => {
+        if (res.destroyed) return;     // the page that asked has gone, and its login with it
+        state.loginFlow = false;       // there is a session now, so nobody is bounced any more
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('/app.epost.ch/DigitalLetterboxOverview.xhtml');
+      });
     }
     if (u.pathname === '/login-email') {
+      state.loginPages++;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(loginEmailPage());
     }

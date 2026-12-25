@@ -1800,7 +1800,7 @@ async function clickVisibleByText(p, t) {
 
 const TOOLS = [
   { name: 'epost_status', description: 'Check whether the ePost session is alive (ok) or an interactive SwissID login is needed (login_required).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'epost_login', description: 'Open a VISIBLE browser window and drive the whole SwissID login except the biometric prompt: it goes to SwissID, fills the account e-mail and requests the passkey, so you only confirm with Touch ID. Falls back to a normal manual login. Caches the session afterwards.', inputSchema: { type: 'object', properties: { wait_seconds: { type: 'number', minimum: 30, description: 'how long to keep the window open (default 300, minimum 30 — a SwissID redirect chain takes longer than that on its own)' } } } },
+  { name: 'epost_login', description: 'Open a VISIBLE browser window and drive the whole SwissID login except the biometric prompt: it goes to SwissID, fills the account e-mail and requests the passkey, so you only confirm with Touch ID. Falls back to a normal manual login. Caches the session afterwards. Until it has ended, other calls that need the browser wait for it.', inputSchema: { type: 'object', properties: { wait_seconds: { type: 'number', minimum: 30, description: 'how long to keep the window open (default 300, minimum 30 — a SwissID redirect chain takes longer than that on its own)' } } } },
   { name: 'epost_settings', description: 'Show the resolved configuration: which browser is driven and why, whether it can use Touch ID passkeys, the profile/state paths, and whether the SwissID account e-mail is configured.', inputSchema: { type: 'object', properties: {} } },
   { name: 'epost_list_letters', description: 'List the letters currently in the digital letterbox (index, id, sender, title, date, read). Over the API at most `limit` are returned and the reply says so when that window was filled.', inputSchema: { type: 'object', properties: { limit: { type: 'number', minimum: 1, description: 'how many to fetch over the API (default 200)' } } } },
   { name: 'epost_download_letter', description: 'Download one letter to output_dir, addressed by list index or by letter_id. Returns the saved path, written 0600: YYYY-MM-DD_ePost_<letter id>.pdf over the API (.eml for a letter that came through IncaMail, which is an e-mail), and _<index>.pdf over the portal fallback, which has no id to name it by — an index is a position in a list that renumbers itself after every store, so two calls a day apart can mean two different letters.', inputSchema: { type: 'object', properties: { index: { type: 'number', minimum: 0 }, letter_id: { type: 'string', description: 'instead of index; needs the public API' }, output_dir: { type: 'string' } }, required: ['output_dir'] } },
@@ -1845,7 +1845,7 @@ function acquireBrowser() {
   return ourTurn.then(() => release);
 }
 
-server.setRequestHandler(CallToolRequestSchema, async req => {
+server.setRequestHandler(CallToolRequestSchema, async (req, { signal }) => {
   const { name, arguments: args = {} } = req.params;
   const text = s => ({ content: [{ type: 'text', text: typeof s === 'string' ? s : JSON.stringify(s, null, 1) }] });
 
@@ -1854,7 +1854,7 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
   // full never waits for one that does not, and never launches anything.
   let pending = null;
   let releaseBrowser = null;
-  const p = async () => {
+  const p = async (wantHeaded = false) => {
     // `browser` was enforced; `api` was not, so pinning to the API still fell
     // through to the portal, quietly doing something other than what was asked,
     // on a machine that may have no browser at all. A pin now means what it says
@@ -1862,8 +1862,18 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
     if (TRANSPORT === 'api') {
       throw new Error(`${name} needs the browser, and EPOST_TRANSPORT=api pins this server to the public API — unset it or set it to "auto" to allow the fallback`);
     }
-    releaseBrowser ??= await acquireBrowser();
-    return (pending ??= getPage());
+    if (!releaseBrowser) {
+      releaseBrowser = await acquireBrowser();
+      // That can have taken a while: a login keeps the browser for as long as
+      // it waits for the person, and a client gives a call up after a minute if
+      // nobody told it otherwise. Its caller has then been told that the call
+      // failed, so nothing may come of it any more. A letter archived now is
+      // one nobody knows about, and the index it is tried again with names the
+      // next one. Asked here only, before the browser is touched: a call that
+      // is given up on while it is at work is still finished.
+      if (signal.aborted) throw new Error(`${name} was given up on before its turn at the browser came`);
+    }
+    return (pending ??= getPage(wantHeaded));
   };
 
   try {
@@ -1891,11 +1901,17 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
       return text({ status });
     }
     if (name === 'epost_login') {
-      const p = await getPage(true);
+      // Through p(), so that the login takes its turn like every other tool.
+      // It used to go straight to the page, and it is the one that then stands
+      // still for minutes while a person works in it. The next call was handed
+      // the same tab and sent it back to the start under their hands; and a
+      // login that came while another call was at work closed the browser that
+      // one was using, to open a window in its place.
+      const page = await p(true);
       // Clamped, and the schema says so now: a five-second window cannot
       // outlast the redirect chain, so honouring it would only ever report a
       // timeout that the caller caused.
-      const status = await assistedLogin(p, Math.max(30, Number(args.wait_seconds) || 300) * 1000);
+      const status = await assistedLogin(page, Math.max(30, Number(args.wait_seconds) || 300) * 1000);
       const unsaved = await saveState();
       const passkeyCapable = browserChoice.key && browserChoice.key !== 'chromium';
       return text({
@@ -2213,7 +2229,11 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
             // call that worked would have cleared apiRefusal on its way past.
             const answeredNo = !!refused || (!filed && !apiUnavailable);
             if (filed) {
-              await saveState();
+              // No saveState() here. The service filed this, so the browser's
+              // session is what it was. And to read it Playwright opens a tab
+              // and visits the sites it has been on, which without a turn at
+              // the browser happens in the window of a login that is waiting
+              // for the person.
               return text({ transport: 'api', stored: l.description || l.letterTitle, folder: dir.directoryName, id: l.id });
             }
             // The id resolved and the PATCH did not come back — a 404, or the

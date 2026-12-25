@@ -438,10 +438,16 @@ describe('transport selection', () => {
     const s = await startServer({
       EPOST_API_BASE: mock.base, EPOST_TRANSPORT: 'api', EPOST_BROWSER: '/definitely/not/a/browser',
     });
-    const { raw } = await s.call('epost_create_folder', { name: 'Whatever' });
-    assert.match(raw, /EPOST_TRANSPORT=api/, 'it names the pin as the reason');
-    assert.ok(!/not found \(looked at/.test(raw), 'it did not try to launch a browser first');
-    s.stop();
+    try {
+      // The login as well: nothing here would use the session it brings.
+      for (const [tool, args] of [['epost_create_folder', { name: 'Whatever' }], ['epost_login', {}]]) {
+        const { raw } = await s.call(tool, args);
+        assert.match(raw, /EPOST_TRANSPORT=api/, `${tool}: it names the pin as the reason`);
+        assert.ok(!/not found \(looked at/.test(raw), `${tool}: it did not try to launch a browser first`);
+      }
+    } finally {
+      s.stop();
+    }
   });
 
   test('with no credentials the API is reported unavailable rather than pretended', async () => {

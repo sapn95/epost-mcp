@@ -69,6 +69,15 @@ export async function startServer(env = {}, { timeout = 15000 } = {}) {
       try { parsed = JSON.parse(t); } catch { parsed = t; }
       return { raw: t, isError: !!r.result?.isError, ...(typeof parsed === 'object' && parsed !== null ? { data: parsed } : { data: {} }), parsed };
     },
+    // The same call from a client that will not wait for the answer. It goes
+    // out now, and what this returns tells the server that it was given up on,
+    // as the SDK's client does after sixty seconds unless it is told otherwise.
+    impatient(name, args = {}) {
+      const i = id++;
+      const say = m => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+      say({ id: i, method: 'tools/call', params: { name, arguments: args } });
+      return () => say({ method: 'notifications/cancelled', params: { requestId: i, reason: 'Request timed out' } });
+    },
     stop() { child.stdin.end(); child.kill(); },
     // Go away the way a real client does: close the pipe and send no signal.
     // Resolves with how long the server took to leave and its exit code, or

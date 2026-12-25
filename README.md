@@ -97,13 +97,19 @@ so you do **not** re-authenticate on every call or every restart:
   `~/.epost-mcp/state.json` (49 cookies incl. the KLARA/Keycloak SSO cookies).
 - On startup the server loads that file, so a previously logged-in session is
   reused **across server restarts**.
-- After a successful `epost_login` **and after every successful tool call**, the
-  server re-saves `state.json`, keeping the cached session fresh.
+- After a successful `epost_login` **and after every successful tool call that
+  used the browser**, the server re-saves `state.json`, keeping the cached
+  session fresh.
 - `epost_login` opens a **visible** (headed) browser window so you complete the
   SwissID login (incl. 2FA) yourself. The other tools go on in that window until
   you close it; without one they run **headless**. Closing it does not stop the
   server: the next call that needs a browser starts one again, with the saved
   session. To stop the server, stop it in your MCP client.
+- While a login waits for you, other calls that need the browser wait for it:
+  until you are through, until its time is up (`wait_seconds`, five minutes
+  unless the call says otherwise), or until you close the window. Calls the API
+  answers are not held up. A login in turn waits for a call that is using the
+  browser already.
 - SwissID sessions are short-lived. When the session expires, tools return
   `login_required` — just run `epost_login` again.
 
@@ -383,7 +389,9 @@ chosen and why.
   and log in fresh.
 - **`epost_login` window never appears.** `epost_login` is the only tool that
   runs headed. If nothing opens, another instance may hold the browser — stop
-  other MCP clients using this server, then retry.
+  other MCP clients using this server, then retry. Or another call is still
+  using this one, a long `epost_download_all` for example: the window opens when
+  that is done. If it never is, restart the server.
 - **Chromium not found.** Run `npx playwright install chromium`, or set
   `EPOST_CHROMIUM` to the executable path, e.g. on macOS:
   `~/Library/Caches/ms-playwright/chromium-<build>/chrome-mac/Chromium.app/Contents/MacOS/Chromium`.
