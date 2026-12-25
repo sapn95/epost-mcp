@@ -334,10 +334,12 @@ describe('safety', () => {
     // header and names the whole value in its message, and that message is the
     // reason the API counts as unavailable: five tools, the first five here,
     // passed it on as a hint the way it was, and so did the trace on stderr.
+    // Two lines that were copied have a line break at the end as well, and fetch
+    // takes that one off before it quotes the value.
     const halves = ['example-first-half', 'example-second-half'];
     const s = await startServer({
       EPOST_API_BASE: mock.base, EPOST_TRANSPORT: 'api', EPOST_DEBUG: '1',
-      EPOST_API_PASSWORD: '', EPOST_SWISSID_USER: '', EPOST_API_KEY: halves.join('\n'),
+      EPOST_API_PASSWORD: '', EPOST_SWISSID_USER: '', EPOST_API_KEY: `${halves.join('\n')}\n`,
     });
     try {
       const said = {};

@@ -443,7 +443,9 @@ function redact(s) {
     apiKey(), envOrKeychain('EPOST_API_PASSWORD', KC_API_PASSWORD),
     apiToken?.value,
   ];
-  for (const v of secrets) {
+  // Each as it is configured and without blanks and line breaks at its ends: fetch
+  // takes those off a header value before it sends it, and before it quotes it.
+  for (const v of secrets.flatMap(x => (typeof x === 'string' ? [x, x.trim()] : []))) {
     // Short values are left alone: mangling every occurrence of a four-character
     // string would make errors unreadable, and no real credential is that short.
     if (typeof v !== 'string' || v.length < 8) continue;
