@@ -100,7 +100,10 @@ so you do **not** re-authenticate on every call or every restart:
 - After a successful `epost_login` **and after every successful tool call**, the
   server re-saves `state.json`, keeping the cached session fresh.
 - `epost_login` opens a **visible** (headed) browser window so you complete the
-  SwissID login (incl. 2FA) yourself. Every other tool runs **headless**.
+  SwissID login (incl. 2FA) yourself. The other tools go on in that window until
+  you close it; without one they run **headless**. Closing it does not stop the
+  server: the next call that needs a browser starts one again, with the saved
+  session. To stop the server, stop it in your MCP client.
 - SwissID sessions are short-lived. When the session expires, tools return
   `login_required` — just run `epost_login` again.
 

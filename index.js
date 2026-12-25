@@ -176,10 +176,20 @@ async function openContext(wantHeaded) {
     }
     ctx = await launch();
   }
+  // A browser that goes away takes its context with it: a crash, somebody
+  // quitting it, or the login window being closed, which every later tool
+  // goes on using. `ctx` kept pointing at the dead context, so each call that
+  // needed a page answered "Target page, context or browser has been closed"
+  // until the server itself was restarted, and nothing in that message said
+  // so. Forgotten when it closes, the next call starts a browser again. Only
+  // if it is still the current one: openContext closes the old context itself
+  // before it launches the next.
+  const mine = ctx;
+  mine.on('close', () => { if (ctx === mine) { ctx = null; headed = false; } });
   browserObj = null;              // a persistent context owns its browser
-  await seedFromState(ctx);
+  await seedFromState(mine);
   headed = wantHeaded;
-  return ctx;
+  return mine;
 }
 
 async function getPage(wantHeaded = false) {
