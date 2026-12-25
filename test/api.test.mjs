@@ -329,6 +329,39 @@ describe('safety', () => {
     assert.ok(raw.includes('***'), 'and it is visible that something was removed');
   });
 
+  test('a key that makes no header is not quoted, in no answer and not on stderr', async () => {
+    // A key that was pasted with a line break in it. fetch refuses it as a
+    // header and names the whole value in its message, and that message is the
+    // reason the API counts as unavailable: five tools, the first five here,
+    // passed it on as a hint the way it was, and so did the trace on stderr.
+    // Two lines that were copied have a line break at the end as well, and fetch
+    // takes that one off before it quotes the value.
+    const halves = ['example-first-half', 'example-second-half'];
+    const s = await startServer({
+      EPOST_API_BASE: mock.base, EPOST_TRANSPORT: 'api', EPOST_DEBUG: '1',
+      EPOST_API_PASSWORD: '', EPOST_SWISSID_USER: '', EPOST_API_KEY: `${halves.join('\n')}\n`,
+    });
+    try {
+      const said = {};
+      for (const [tool, args] of [
+        ['epost_search', { keyword: 'Invoice' }],
+        ['epost_get_letter', { letter_id: 'inbox-1' }],
+        ['epost_unread_count', {}],
+        ['epost_set_read_status', { letter_ids: ['inbox-1'], status: 'READ' }],
+        ['epost_list_deleted', {}],
+        ['epost_letter_text', { letter_id: 'inbox-1' }],
+        ['epost_settings', {}],
+      ]) said[tool] = (await s.call(tool, args)).raw;
+      said.stderr = s.stderr();
+      for (const [where, what] of Object.entries(said)) {
+        assert.match(what, /invalid header value/, `${where} does not say what is wrong: ${what.slice(0, 200)}`);
+        for (const half of halves) assert.ok(!what.includes(half), `the key is in ${where}`);
+      }
+    } finally {
+      s.stop();
+    }
+  });
+
   test('never echoes the password or the token', async () => {
     const { data } = await srv.call('epost_settings');
     const blob = JSON.stringify(data) + srv.stderr();
@@ -488,6 +521,16 @@ describe('a token that expires between two calls', () => {
     const { raw, isError } = await s.call('epost_unread_count');
     assert.ok(isError, `a refusal came back as a normal answer: ${raw.slice(0, 140)}`);
     assert.match(raw, /400/, 'it reports the status the service answered with');
+  });
+
+  test('what the service says about a refusal passes whole, however many lines it has', async () => {
+    // Of any other error only the first line goes into an answer. This is not
+    // a library talking: it is the reason, and it has been through the redactor.
+    m.state.forceStatus.push({ status: 400, body: '{\n  "error": "example_reason"\n}' });
+    const { raw, isError } = await s.call('epost_unread_count');
+    assert.ok(isError, raw);
+    assert.match(raw, /400/, raw);
+    assert.match(raw, /example_reason/, 'the reason was cut off');
   });
 
   test('a server error on the second attempt leaves the API unavailable, not refused', async () => {

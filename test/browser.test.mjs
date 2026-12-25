@@ -352,6 +352,58 @@ describe('portal automation', () => {
     }
   });
 
+  test('a click that does not go through says why, and quotes nothing of the page', SLOW, async () => {
+    // Below the first line of such an error Playwright writes what it tried: the
+    // element with all its attributes, and the addresses the page was on its way
+    // to. All of it went into the answer. The reason is in there as well, and it
+    // is the one part a caller can act on.
+    //
+    // A server of its own, because the layer stays on the page it was served
+    // with, and the tests after this one want to click there.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-covered-'));
+    const own = await startServer({
+      EPOST_TRANSPORT: 'browser',
+      EPOST_APP_URL: portal.base,
+      EPOST_PROFILE: join(dir, 'profile'),
+      EPOST_WAIT_SCALE: process.env.EPOST_WAIT_SCALE || '0.08',
+      ...(existsSync(CHROME) ? { EPOST_BROWSER: CHROME } : {}),
+    }, { timeout: 90000 });
+    portal.state.covered = true;
+    try {
+      const { raw, isError } = await own.call('epost_store_letter', { index: 0, folder: 'Example_Alpha' });
+      assert.ok(isError, raw);
+      assert.match(raw, /^ERROR: locator\.click: Timeout [^\n]+ \(intercepts pointer events\)$/, raw);
+      assert.ok(!raw.includes(portal.IN_ADDRESS), 'something of the page is in the answer');
+    } finally {
+      portal.state.covered = false;
+      await own.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
+  });
+
+  test('a browser that does not start is explained in its own words', SLOW, async () => {
+    // The first line only says that the browser has gone. What it said on its
+    // way out is below that, and it is the part somebody can do something
+    // about. Node stands in for a browser here: it refuses the first switch.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-nostart-'));
+    const own = await startServer({
+      EPOST_TRANSPORT: 'browser',
+      EPOST_APP_URL: portal.base,
+      EPOST_PROFILE: join(dir, 'profile'),
+      EPOST_BROWSER: process.execPath,
+    }, { timeout: 60000 });
+    try {
+      const { raw, isError } = await own.call('epost_status');
+      assert.ok(isError, raw);
+      assert.match(raw, /^ERROR: browserType\.launchPersistentContext: /, raw);
+      assert.match(raw, /bad option/, raw);
+      assert.ok(!raw.includes('Call log:'), raw);
+    } finally {
+      await own.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
+  });
+
   test('downloads every letter in one go', SLOW, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'epost-all-'));
     const { data, raw } = await srv.call('epost_download_all', { output_dir: dir });

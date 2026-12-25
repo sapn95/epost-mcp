@@ -443,7 +443,9 @@ function redact(s) {
     apiKey(), envOrKeychain('EPOST_API_PASSWORD', KC_API_PASSWORD),
     apiToken?.value,
   ];
-  for (const v of secrets) {
+  // Each as it is configured and without blanks and line breaks at its ends: fetch
+  // takes those off a header value before it sends it, and before it quotes it.
+  for (const v of secrets.flatMap(x => (typeof x === 'string' ? [x, x.trim()] : []))) {
     // Short values are left alone: mangling every occurrence of a four-character
     // string would make errors unreadable, and no real credential is that short.
     if (typeof v !== 'string' || v.length < 8) continue;
@@ -453,6 +455,16 @@ function redact(s) {
   }
   return out;
 }
+
+// Why a request could not be sent, without what it would have carried. fetch
+// quotes a header it refuses: a key that was pasted with a line break in it
+// makes no header, and the message names the key from end to end. That message
+// is the reason the API counts as unavailable, so it goes into the hint of
+// whatever tool was asked and, with EPOST_DEBUG, onto stderr. Five tools and
+// the trace passed it on without redact, so it is done here, where all of them
+// get the reason from. The original is not handed on as the `cause`: it says
+// the same.
+const quiet = e => new Error(redact(e?.message || e));
 
 // A call that carries the letter id IN ITS URL came back empty-handed. withApi
 // keeps the two reasons for that apart on purpose — apiUnavailable is "the API
@@ -490,7 +502,12 @@ async function apiFetch(method, path, { params, form, json, token, raw } = {}) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(json);
   }
-  const res = await fetch(url, { method, headers, body });
+  let res;
+  try {
+    res = await fetch(url, { method, headers, body });
+  } catch (e) {
+    throw quiet(e);
+  }
   if (!res.ok) {
     // Redact first, cut second: truncating mid-credential leaves a fragment the
     // redactor no longer recognises.
@@ -1330,6 +1347,28 @@ function safeUrl(u) {
     return `${x.origin}${x.pathname}${x.search ? '?…' : ''}`;
   }
   catch { return '(unparsable url)'; }
+}
+
+// What an error says, as far as it may go into an answer: its first line. Below
+// that Playwright writes what it tried: the element with every attribute it has,
+// each of them where a name fits several, and the addresses the page was on its
+// way to. A portal that renews its session in the middle of a call goes there by
+// way of the sign-in, so that can be the very address safeUrl keeps out of the
+// trace. So it is one line that passes and not a list of things that are cut.
+//
+// Three things are told beyond that line. What the service answered, which has
+// been through redact and was cut where it was read. What a browser says that
+// does not start: there is no page yet to quote from, so that goes in up to the
+// library's own log. And why an element could not be used, because a caller can
+// act on it: it is looked for in the library's fixed words, so nothing of the
+// page comes along with it.
+const WHY = /element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport|inert)|intercepts pointer events/g;
+function said(e) {
+  const text = String(e?.message || e).trim();
+  if (e?.status) return text;
+  const [words] = text.split(/^browserType\./.test(text) ? /\r?\nCall log:/ : /\r?\n/);
+  const why = text.slice(words.length).match(WHY)?.at(-1);
+  return words + (why ? ` (${why})` : '');
 }
 
 // The SwissID account e-mail, used to skip the "which account?" step.
@@ -2594,7 +2633,7 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
     }
     return text({ error: `unknown tool ${name}` });
   } catch (e) {
-    return { content: [{ type: 'text', text: redact('ERROR: ' + (e.message || String(e))) }], isError: true };
+    return { content: [{ type: 'text', text: redact('ERROR: ' + said(e)) }], isError: true };
   } finally {
     // Whatever happened, the next caller gets the browser.
     releaseBrowser?.();
