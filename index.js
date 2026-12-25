@@ -249,8 +249,13 @@ async function cardByTitle(p, title) {
 const namePart = v => String(v ?? '').replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+/, '_') || 'x';
 
 // Persist cookies/localStorage so the session survives a server restart.
+//
+// Best effort: no tool fails because its session could not be kept. It returns
+// null when the session was kept and otherwise why it was not, because a login
+// names the file the session is in, and must not name one that nothing was
+// written to.
 async function saveState() {
-  if (!ctx) return;
+  if (!ctx) return 'no browser is running';
   try {
     // A session cookie is password-equivalent: whoever reads this file is
     // logged in as the account. It was written with the process umask, which on
@@ -264,10 +269,11 @@ async function saveState() {
     // there keeps its mode.
     mkdirSync(dirname(STATE), { recursive: true, mode: 0o700 });
     writeState(JSON.stringify(await ctx.storageState(), null, 2));
+    return null;
   } catch (e) {
-    // Best effort, but not without a trace: the answer to a login says where
-    // the session is cached whether or not this worked.
-    if (DEBUG) console.error('[state] session not saved:', e.code || e.message);
+    const why = (e.message || String(e)).split('\n')[0];
+    if (DEBUG) console.error('[state] session not saved:', why);
+    return why;
   }
 }
 
@@ -279,20 +285,22 @@ async function saveState() {
 // there: a file another user had put in a shared folder (the session was
 // theirs to read, and the chmod that followed failed where nobody saw it), or
 // a link to some other file of ours, which was then overwritten. So the path
-// is opened here, once, without following a link and without waiting on a
-// pipe nobody reads, and what was opened is looked at before a byte is
-// written: a device or a pipe is not a state file and is left as it is, a
-// file that is not ours is refused, and one that is ours is 0600 before the
-// session is in it.
+// is opened here, once, without following a symbolic link and without waiting
+// on a pipe nobody reads, and what was opened is looked at before a byte is
+// written. A device or a pipe, a file that is not ours and a second name of
+// some other file of ours are refused and left as they are. A file that is
+// ours is 0600 before the session is in it.
 function writeState(json) {
   const fd = openSync(STATE, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) return;
+    if (!st.isFile()) throw new Error(`${STATE} is not a regular file`);
     // Asked outright, not left to fchmod to refuse: root may chmod any file.
-    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw new Error('the state file belongs to another user');
+    // The effective user, because that is whose the files made here are.
+    if (typeof process.geteuid === 'function' && st.uid !== process.geteuid()) {
+      throw new Error(`${STATE} belongs to another user`);
     }
+    if (st.nlink > 1) throw new Error(`${STATE} is a second name of another file`);
     fchmodSync(fd, 0o600);
     ftruncateSync(fd, 0);
     const bytes = Buffer.from(json, 'utf8');
@@ -1855,13 +1863,15 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
       // outlast the redirect chain, so honouring it would only ever report a
       // timeout that the caller caused.
       const status = await assistedLogin(p, Math.max(30, Number(args.wait_seconds) || 300) * 1000);
-      await saveState();
+      const unsaved = await saveState();
       const passkeyCapable = browserChoice.key && browserChoice.key !== 'chromium';
       return text({
         status,
         browser: browserChoice.key,
         message: status === 'ok'
-          ? `Login OK — session cached to ${STATE}`
+          ? (unsaved
+            ? `Login OK — but the session was not cached, and a restart of the server needs a new login: ${unsaved}`
+            : `Login OK — session cached to ${STATE}`)
           : (passkeyCapable
             ? 'Not completed in time. The window drives everything except the biometric prompt — confirm that with Touch ID.'
             : 'Not completed in time. NOTE: the bundled Chromium cannot use Touch ID; set EPOST_BROWSER=chrome for a one-touch login.'),

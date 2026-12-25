@@ -7,7 +7,7 @@ import { test, before, after, describe } from 'node:test';
 
 const SLOW = { timeout: 120000 };   // per-test budget for anything driving a browser
 import assert from 'node:assert/strict';
-import { chmodSync, closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, openSync, readFileSync, readSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -262,6 +262,11 @@ describe('portal automation', () => {
     const mode = p => (statSync(p).mode & 0o777).toString(8);
     assert.equal(mode(state), '600', 'the session file is the secret, and it is private');
     assert.equal(mode(stateDir), '755', 'a directory that was already there keeps its mode');
+    // A file that is already there and open to others, as a release before
+    // 0.12.0 left it, is closed by the next save.
+    chmodSync(state, 0o644);
+    await srv.call('epost_status');
+    assert.equal(mode(state), '600', 'a session file that others could read stayed readable');
   });
 
   test('the session goes into a file of its own: not through a link, and not into a pipe', SLOW, async () => {
@@ -277,11 +282,18 @@ describe('portal automation', () => {
     try {
       const notes = join(elsewhere, 'notes.txt');
       writeFileSync(notes, 'not a session');
-      rmSync(state, { force: true });
-      symlinkSync(notes, state);
-      assert.equal((await srv.call('epost_status')).data.status, 'ok');
-      assert.equal(readFileSync(notes, 'utf8'), 'not a session', 'the file behind the link was written over');
-      assert.ok(lstatSync(state).isSymbolicLink(), 'the link itself was replaced');
+      chmodSync(notes, 0o644);
+      // Both kinds. A symbolic link is not followed; a hard link is a second
+      // name of a file that was there for something else.
+      for (const [kind, link] of [['symbolic', symlinkSync], ['hard', linkSync]]) {
+        rmSync(state, { force: true });
+        link(notes, state);
+        const { ino } = lstatSync(state);
+        assert.equal((await srv.call('epost_status')).data.status, 'ok');
+        assert.equal(readFileSync(notes, 'utf8'), 'not a session', `the file behind a ${kind} link was written over`);
+        assert.equal(mode(notes), '644', `the mode of the file behind a ${kind} link was changed`);
+        assert.equal(lstatSync(state).ino, ino, `the ${kind} link itself was replaced`);
+      }
 
       // A pipe with somebody reading at the other end, so that opening it
       // works and only the look at what was opened can keep the session out.
@@ -304,6 +316,40 @@ describe('portal automation', () => {
     assert.ok(lstatSync(state).isFile(), 'the session was not saved once the path was free');
     assert.equal(mode(state), '600');
     assert.ok(JSON.parse(readFileSync(state, 'utf8')).cookies, 'what was saved is not a session');
+  });
+
+  test('a login says where the session is cached, and says so when it could not be', SLOW, async () => {
+    // It used to name the file whether or not anything had been written to it.
+    //
+    // A finished login is recognised by the portal's name in the address,
+    // which a fixture on 127.0.0.1 has nowhere but in the path. It serves the
+    // letterbox under any path, so a server of its own can log in to it.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-login-'));
+    const state = join(dir, 'state.json');
+    const own = await startServer({
+      EPOST_TRANSPORT: 'browser',
+      EPOST_APP_URL: `${portal.base}/app.epost.ch`,
+      EPOST_PROFILE: join(dir, 'profile'),
+      EPOST_STATE: state,
+      EPOST_WAIT_SCALE: process.env.EPOST_WAIT_SCALE || '0.08',
+      ...(existsSync(CHROME) ? { EPOST_BROWSER: CHROME } : {}),
+    }, { timeout: 90000 });
+    try {
+      const kept = await own.call('epost_login', { wait_seconds: 30 });
+      assert.equal(kept.data.status, 'ok', kept.raw);
+      assert.equal(kept.data.message, `Login OK — session cached to ${state}`);
+      assert.ok(existsSync(state), 'the file it names is not there');
+
+      rmSync(state);
+      symlinkSync(join(dir, 'elsewhere.json'), state);
+      const lost = await own.call('epost_login', { wait_seconds: 30 });
+      assert.equal(lost.data.status, 'ok', 'a session that could not be cached is still a login');
+      assert.match(lost.data.message, /was not cached/);
+      assert.ok(!existsSync(join(dir, 'elsewhere.json')), 'the link was followed');
+    } finally {
+      await own.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
   });
 
   test('downloads every letter in one go', SLOW, async () => {
