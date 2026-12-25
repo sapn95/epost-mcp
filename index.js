@@ -458,10 +458,10 @@ function redact(s) {
 // quotes a header it refuses: a key that was pasted with a line break in it
 // makes no header, and the message names the key from end to end. That message
 // is the reason the API counts as unavailable, so it goes into the hint of
-// whatever tool was asked and, with EPOST_DEBUG, onto stderr. Two of the hints
-// and the trace did not go through redact, so it is done here, where all of
-// them get the reason from. The original is not handed on as the `cause`: it
-// says the same.
+// whatever tool was asked and, with EPOST_DEBUG, onto stderr. Five tools and
+// the trace passed it on without redact, so it is done here, where all of them
+// get the reason from. The original is not handed on as the `cause`: it says
+// the same.
 const quiet = e => new Error(redact(e?.message || e));
 
 // A call that carries the letter id IN ITS URL came back empty-handed. withApi

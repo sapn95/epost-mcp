@@ -332,8 +332,8 @@ describe('safety', () => {
   test('a key that makes no header is not quoted, in no answer and not on stderr', async () => {
     // A key that was pasted with a line break in it. fetch refuses it as a
     // header and names the whole value in its message, and that message is the
-    // reason the API counts as unavailable: two tools passed it on as a hint
-    // the way it was, and so did the trace on stderr.
+    // reason the API counts as unavailable: five tools, the first five here,
+    // passed it on as a hint the way it was, and so did the trace on stderr.
     const halves = ['example-first-half', 'example-second-half'];
     const s = await startServer({
       EPOST_API_BASE: mock.base, EPOST_TRANSPORT: 'api', EPOST_DEBUG: '1',
@@ -344,6 +344,9 @@ describe('safety', () => {
       for (const [tool, args] of [
         ['epost_search', { keyword: 'Invoice' }],
         ['epost_get_letter', { letter_id: 'inbox-1' }],
+        ['epost_unread_count', {}],
+        ['epost_set_read_status', { letter_ids: ['inbox-1'], status: 'READ' }],
+        ['epost_list_deleted', {}],
         ['epost_letter_text', { letter_id: 'inbox-1' }],
         ['epost_settings', {}],
       ]) said[tool] = (await s.call(tool, args)).raw;
