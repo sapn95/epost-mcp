@@ -362,7 +362,7 @@ never removes an existing membership. Two consequences worth knowing:
 | `EPOST_API_KEY` | keychain `epost-mcp-api-key` | Sent as `X-API-KEY`, instead of or alongside the password. **Secret.** |
 | `EPOST_SWISSID_USER` | keychain `epost-mcp-swissid-user` | Account e-mail: the API username, and what the login fills in |
 | `EPOST_BROWSER` | first signed system browser found | `chrome` \| `chrome-canary` \| `edge` \| `brave` \| `chromium` \| absolute path. `EPOST_CHROMIUM` is accepted as the older name for it |
-| `EPOST_STATE` | `~/.epost-mcp/state.json` | Cached session (storageState). **Secret**, written `0600` |
+| `EPOST_STATE` | `~/.epost-mcp/state.json` | Cached session (storageState). **Secret**, written `0600`. Only a regular file of your own is written: a link, a device or another user's file at that path is left alone, the session is then not cached, and `epost_login` says so. The directory around it keeps its mode unless the server has to create it (`0700`) |
 | `EPOST_PROFILE` | `~/.epost-mcp/profile` | Persistent browser profile. It holds the same session in Chromium's own store, so it is **just as secret**; created `0700` |
 | `EPOST_API_BASE` | `https://api.epost.ch` | API host — overridable for tests |
 | `EPOST_APP_URL` | `https://app.epost.ch` | Portal base — overridable for tests |
