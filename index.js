@@ -1347,20 +1347,26 @@ function safeUrl(u) {
   catch { return '(unparsable url)'; }
 }
 
-// What an error says, as far as it may go into an answer. Below its own words
-// Playwright writes a log of what it tried: the element with every attribute it
-// has, and each address the page was on its way to. A portal that renews its
-// session in the middle of a call goes there by way of the sign-in, so that can
-// be the very address safeUrl keeps out of the trace. The log stays out.
+// What an error says, as far as it may go into an answer: its first line. Below
+// that Playwright writes what it tried: the element with every attribute it has,
+// each of them where a name fits several, and the addresses the page was on its
+// way to. A portal that renews its session in the middle of a call goes there by
+// way of the sign-in, so that can be the very address safeUrl keeps out of the
+// trace. So it is one line that passes and not a list of things that are cut.
 //
-// One thing in it is worth telling, because a caller can act on it: why the
-// element could not be used. It is looked for in the library's own fixed words,
-// so nothing of the page comes along with it.
+// Three things are told beyond that line. What the service answered, which has
+// been through redact and was cut where it was read. What a browser says that
+// does not start: there is no page yet to quote from, so that goes in up to the
+// library's own log. And why an element could not be used, because a caller can
+// act on it: it is looked for in the library's fixed words, so nothing of the
+// page comes along with it.
 const WHY = /element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport|inert)|intercepts pointer events/g;
 function said(e) {
-  const [words, log = ''] = String(e?.message || e).split(/\r?\nCall log:\r?\n/);
-  const why = log.match(WHY)?.at(-1);
-  return words.trim() + (why ? ` (${why})` : '');
+  const text = String(e?.message || e).trim();
+  if (e?.status) return text;
+  const [words] = text.split(/^browserType\./.test(text) ? /\r?\nCall log:/ : /\r?\n/);
+  const why = text.slice(words.length).match(WHY)?.at(-1);
+  return words + (why ? ` (${why})` : '');
 }
 
 // The SwissID account e-mail, used to skip the "which account?" step.

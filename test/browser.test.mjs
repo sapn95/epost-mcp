@@ -381,6 +381,29 @@ describe('portal automation', () => {
     }
   });
 
+  test('a browser that does not start is explained in its own words', SLOW, async () => {
+    // The first line only says that the browser has gone. What it said on its
+    // way out is below that, and it is the part somebody can do something
+    // about. Node stands in for a browser here: it refuses the first switch.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-nostart-'));
+    const own = await startServer({
+      EPOST_TRANSPORT: 'browser',
+      EPOST_APP_URL: portal.base,
+      EPOST_PROFILE: join(dir, 'profile'),
+      EPOST_BROWSER: process.execPath,
+    }, { timeout: 60000 });
+    try {
+      const { raw, isError } = await own.call('epost_status');
+      assert.ok(isError, raw);
+      assert.match(raw, /^ERROR: browserType\.launchPersistentContext: /, raw);
+      assert.match(raw, /bad option/, raw);
+      assert.ok(!raw.includes('Call log:'), raw);
+    } finally {
+      await own.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
+  });
+
   test('downloads every letter in one go', SLOW, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'epost-all-'));
     const { data, raw } = await srv.call('epost_download_all', { output_dir: dir });

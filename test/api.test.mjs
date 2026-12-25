@@ -518,6 +518,16 @@ describe('a token that expires between two calls', () => {
     assert.match(raw, /400/, 'it reports the status the service answered with');
   });
 
+  test('what the service says about a refusal passes whole, however many lines it has', async () => {
+    // Of any other error only the first line goes into an answer. This is not
+    // a library talking: it is the reason, and it has been through the redactor.
+    m.state.forceStatus.push({ status: 400, body: '{\n  "error": "example_reason"\n}' });
+    const { raw, isError } = await s.call('epost_unread_count');
+    assert.ok(isError, raw);
+    assert.match(raw, /400/, raw);
+    assert.match(raw, /example_reason/, 'the reason was cut off');
+  });
+
   test('a server error on the second attempt leaves the API unavailable, not refused', async () => {
     m.state.forceStatus.push({ status: 401 }, { status: 503 });
     const { data, raw } = await s.call('epost_unread_count');

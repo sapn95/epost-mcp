@@ -126,7 +126,7 @@ export function start() {
     const forced = state.forceStatus.findIndex(f => (f.path ? f.path === p : !AUTH.includes(p)));
     if (forced >= 0) {
       const [f] = state.forceStatus.splice(forced, 1);
-      return send(f.status, { error: 'forced', path: p });
+      return send(f.status, f.body ?? { error: 'forced', path: p });
     }
 
     // The grant used to accept anything at all, so a server that sent no
