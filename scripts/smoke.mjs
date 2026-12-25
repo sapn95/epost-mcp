@@ -94,13 +94,21 @@ try {
   // that had been deleted. Ask the server instead — an unhandled name is the
   // one thing the dispatcher answers with "unknown tool", and every other
   // outcome, error included, proves a branch exists.
+  //
+  // That holds only while the call gets as far as its branch. A tool that needs
+  // a letter_id is refused for lacking one before any branch is looked at, so
+  // with empty arguments the refusal stood in for the branch, and six of the
+  // tools could lose theirs without a word from here. The probe therefore
+  // carries a well-formed id, which a tool that takes none ignores. Should that
+  // id ever stop being well-formed, the refusal fails here too instead of
+  // passing for an answer.
   for (const n of names) {
     // A call that never came back proves nothing about a branch: an Error
     // serialises to "{}", which does not say "unknown tool" either.
     let r = null, failed = null;
-    try { r = await send("tools/call", { name: n, arguments: {} }); } catch (e) { failed = e.message; }
+    try { r = await send("tools/call", { name: n, arguments: { letter_id: 'smoke-probe' } }); } catch (e) { failed = e.message; }
     const said = JSON.stringify(r?.result ?? r?.error ?? null);
-    check(!failed && r !== null && !/unknown tool/i.test(said), `${n}: reaches a dispatcher branch${failed ? ` (${failed})` : ''}`);
+    check(!failed && r !== null && !/unknown tool|letter_id is required|is not a letter id/i.test(said), `${n}: reaches a dispatcher branch${failed ? ` (${failed})` : ''}`);
   }
 
   // And nothing may be dispatched that is not advertised: a tool only the
