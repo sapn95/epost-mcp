@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { start } from './fixture-portal.mjs';
+import { start as startApi } from './mock-epost.mjs';
 import { startServer } from './client.mjs';
 
 let portal, srv, profile, stateDir;
@@ -407,6 +408,155 @@ describe('portal automation', () => {
       `the storage call got somebody else's page: ${JSON.stringify(storage.data).slice(0, 140)}`);
     assert.equal(letters.data.count, 2,
       `the letters call got somebody else's page: ${JSON.stringify(letters.data).slice(0, 140)}`);
+  });
+
+  // A login that has come as far as it gets without the person: its window is
+  // open, the e-mail is handed on, and it goes no further until `confirm` is
+  // called. On a server of its own, so that a login which is undone takes no
+  // other test with it.
+  async function whileALoginWaits(body, env = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-waiting-'));
+    const profileDir = join(dir, 'profile');
+    const state = join(dir, 'state.json');
+    let confirm, own;
+    Object.assign(portal.state, {
+      loginFlow: true, loginEmails: [], loginPages: 0,
+      loginPerson: new Promise(r => { confirm = r; }),
+    });
+    try {
+      own = await startServer({
+        EPOST_TRANSPORT: 'browser',
+        EPOST_APP_URL: portal.base,
+        EPOST_PROFILE: profileDir,
+        EPOST_STATE: state,
+        EPOST_WAIT_SCALE: process.env.EPOST_WAIT_SCALE || '0.08',
+        ...(existsSync(CHROME) ? { EPOST_BROWSER: CHROME } : {}),
+        ...env,
+      }, { timeout: 90000 });
+      const login = own.call('epost_login', { wait_seconds: 60 });
+      login.catch(() => {});   // whoever fails first is the one to be heard
+      for (const until = Date.now() + 30000; !portal.state.loginEmails.length && Date.now() < until;) {
+        await new Promise(r => { setTimeout(r, 100); });
+      }
+      assert.equal(portal.state.loginEmails.length, 1, 'the login never got as far as the person');
+      await body({ own, login, confirm, profileDir, state });
+    } finally {
+      Object.assign(portal.state, { loginFlow: false, loginEmails: [], loginPages: 0, loginPerson: null });
+      await own?.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
+  }
+
+  test('a call that arrives while a login waits for the person leaves the window alone', SLOW, async () => {
+    // The login was the one browser tool that did not take its turn. It may
+    // wait five minutes for the person, a client gives a call up after one, and
+    // the next thing it asks for is the status. That call went to work on the
+    // same tab and sent it back to the start under the hands of whoever sat in
+    // front of it. What they had done was gone, the steps that lead there are
+    // taken once and were not taken again, and the login ran out.
+    await whileALoginWaits(async ({ own, login, confirm, profileDir }) => {
+      const status = own.call('epost_status');
+      status.catch(() => {});
+      // This one needs no page, so nothing keeps it, and once it is answered
+      // the server is known to have the call before it.
+      assert.equal((await own.call('epost_settings')).data.transport, 'browser');
+      await new Promise(r => { setTimeout(r, 2000); });
+      assert.equal(portal.state.loginPages, 1, 'the form was loaded again while the person was at it');
+      // The person needs something to sit in front of.
+      const browsers = spawnSync('ps', ['-axww', '-o', 'args='], { encoding: 'utf8' }).stdout.split('\n')
+        .filter(l => l.includes(`--user-data-dir=${profileDir}`) && !l.includes('--type='));
+      assert.ok(browsers.length, 'no browser is running on the profile');
+      assert.ok(!browsers.some(l => l.includes('--headless')), 'the login has no window');
+
+      confirm();
+      const { data, raw } = await login;
+      assert.equal(data.status, 'ok', `the login the person finished did not go through: ${raw}`);
+      assert.equal((await status).data.status, 'ok', 'the call that waited has the session to work with');
+    });
+  });
+
+  test('a call given up on while it waits for a login is not carried out afterwards', SLOW, async () => {
+    // Waiting for a login can take longer than a client is prepared to. Its
+    // caller has then been told that the call failed, so a letter that is
+    // archived after all is one nobody knows about, and the index it is tried
+    // again with names the next one.
+    await whileALoginWaits(async ({ own, login, confirm }) => {
+      const before = portal.state.stored.length;
+      const giveUp = own.impatient('epost_store_letter', { index: 0, folder: 'Example_Alpha' });
+      await own.call('epost_settings');
+      giveUp();
+      await own.call('epost_settings');
+      confirm();
+      assert.equal((await login).data.status, 'ok');
+      // Turns are taken in the order the calls came in, so once this one has
+      // had its own, the one before it has too.
+      assert.equal((await own.call('epost_status')).data.status, 'ok');
+      assert.equal(portal.state.stored.length, before, 'a letter was archived for a caller that had been told it was not');
+    });
+  });
+
+  test('a call given up on while it is at work is still finished', SLOW, async () => {
+    // The other side of the rule above, and it matters as much: saving every
+    // letter takes longer than a client waits, and the files are what the call
+    // was made for.
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-at-work-'));
+    try {
+      const giveUp = srv.impatient('epost_download_all', { output_dir: dir });
+      for (const until = Date.now() + 60000; !readdirSync(dir).length && Date.now() < until;) {
+        await new Promise(r => { setTimeout(r, 20); });
+      }
+      giveUp();
+      await srv.call('epost_status');   // answered once the download is through
+      assert.equal(readdirSync(dir).length, 2, 'the letters after the first were left out');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a letter the API files while a login waits does not reach into its window', SLOW, async () => {
+    // It saved the browser's session when it was done, and Playwright opens a
+    // tab in the window to read one. The page underneath is not told, because
+    // each of them is made to believe that it is the one in front, so it is the
+    // file that shows it: there is no session yet that could be saved. That the
+    // answer comes at all is the other half: the API does not wait for a login.
+    const api = await startApi();
+    try {
+      await whileALoginWaits(async ({ own, login, confirm, state }) => {
+        const { data, raw } = await own.call('epost_store_letter', { letter_id: 'inbox-1', folder: 'Example_Alpha' });
+        assert.equal(data.transport, 'api', raw);
+        assert.equal(data.id, 'inbox-1', raw);
+        assert.ok(!existsSync(state), 'the session of a login nobody has finished was saved');
+        confirm();
+        assert.equal((await login).data.status, 'ok');
+        assert.ok(existsSync(state), 'and the finished one was not');
+      }, { EPOST_TRANSPORT: 'auto', EPOST_API_BASE: api.base });
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('a login that arrives while another call is at work waits for it', SLOW, async () => {
+    // The other way round it closed the browser the call was working in, to
+    // open a window in its place, and the call ended with "has been closed".
+    const dir = mkdtempSync(join(tmpdir(), 'epost-test-turns-'));
+    const own = await startServer({
+      EPOST_TRANSPORT: 'browser',
+      EPOST_APP_URL: `${portal.base}/app.epost.ch`,
+      EPOST_PROFILE: join(dir, 'profile'),
+      EPOST_WAIT_SCALE: process.env.EPOST_WAIT_SCALE || '0.08',
+      ...(existsSync(CHROME) ? { EPOST_BROWSER: CHROME } : {}),
+    }, { timeout: 90000 });
+    try {
+      const [all, login] = await Promise.all([
+        own.call('epost_download_all', { output_dir: join(dir, 'letters') }),
+        own.call('epost_login', { wait_seconds: 30 }),
+      ]);
+      assert.equal(all.data.count, 2, `the login took the browser away: ${all.raw.slice(0, 160)}`);
+      assert.equal(login.data.status, 'ok', login.raw.slice(0, 160));
+    } finally {
+      await own.disconnect();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
   });
 
   test('a title that matches two documents is refused, not guessed at', SLOW, async () => {
