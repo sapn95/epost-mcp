@@ -454,6 +454,16 @@ function redact(s) {
   return out;
 }
 
+// Why a request could not be sent, without what it would have carried. fetch
+// quotes a header it refuses: a key that was pasted with a line break in it
+// makes no header, and the message names the key from end to end. That message
+// is the reason the API counts as unavailable, so it goes into the hint of
+// whatever tool was asked and, with EPOST_DEBUG, onto stderr. Two of the hints
+// and the trace did not go through redact, so it is done here, where all of
+// them get the reason from. The original is not handed on as the `cause`: it
+// says the same.
+const quiet = e => new Error(redact(e?.message || e));
+
 // A call that carries the letter id IN ITS URL came back empty-handed. withApi
 // keeps the two reasons for that apart on purpose — apiUnavailable is "the API
 // cannot be used at all", apiRefusal is the service being reached and answering
@@ -490,7 +500,12 @@ async function apiFetch(method, path, { params, form, json, token, raw } = {}) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(json);
   }
-  const res = await fetch(url, { method, headers, body });
+  let res;
+  try {
+    res = await fetch(url, { method, headers, body });
+  } catch (e) {
+    throw quiet(e);
+  }
   if (!res.ok) {
     // Redact first, cut second: truncating mid-credential leaves a fragment the
     // redactor no longer recognises.
@@ -1330,6 +1345,22 @@ function safeUrl(u) {
     return `${x.origin}${x.pathname}${x.search ? '?…' : ''}`;
   }
   catch { return '(unparsable url)'; }
+}
+
+// What an error says, as far as it may go into an answer. Below its own words
+// Playwright writes a log of what it tried: the element with every attribute it
+// has, and each address the page was on its way to. A portal that renews its
+// session in the middle of a call goes there by way of the sign-in, so that can
+// be the very address safeUrl keeps out of the trace. The log stays out.
+//
+// One thing in it is worth telling, because a caller can act on it: why the
+// element could not be used. It is looked for in the library's own fixed words,
+// so nothing of the page comes along with it.
+const WHY = /element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport|inert)|intercepts pointer events/g;
+function said(e) {
+  const [words, log = ''] = String(e?.message || e).split(/\r?\nCall log:\r?\n/);
+  const why = log.match(WHY)?.at(-1);
+  return words.trim() + (why ? ` (${why})` : '');
 }
 
 // The SwissID account e-mail, used to skip the "which account?" step.
@@ -2594,7 +2625,7 @@ server.setRequestHandler(CallToolRequestSchema, async req => {
     }
     return text({ error: `unknown tool ${name}` });
   } catch (e) {
-    return { content: [{ type: 'text', text: redact('ERROR: ' + (e.message || String(e))) }], isError: true };
+    return { content: [{ type: 'text', text: redact('ERROR: ' + said(e)) }], isError: true };
   } finally {
     // Whatever happened, the next caller gets the browser.
     releaseBrowser?.();

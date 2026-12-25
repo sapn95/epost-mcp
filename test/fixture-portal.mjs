@@ -85,6 +85,11 @@ const POSTBACK_DELAY = 9000;
 // contents are not on the page until the portal sends them — and the automation
 // allows that click ten seconds. Nine would have gone through unnoticed.
 const DETAIL_POSTBACK_DELAY = 13000;
+
+// Stands for what an address of the sign-in carries: a code and a state, good
+// for one use or for one session. No answer may hold it.
+const IN_ADDRESS = 'address-do-not-leak-7c41';
+
 const loginEmailPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>login-email</title></head>
 <body><h1>SwissID</h1><div id="form"></div>
 <script>
@@ -152,10 +157,14 @@ export function start() {
   // content — so a scan for the panel's own wording finds it in a panel nobody
   // opened. Nothing here could produce it, so the read could never be caught
   // answering out of a detail that was never on screen.
+  //
+  // covered: a transparent layer lies over the letterbox and takes every click,
+  // the way a portal holds its page while it renews the session, and the menu
+  // of each letter carries the address of the sign-in in an attribute.
   const state = {
     stored: [], moved: [], detailOpened: [], created: [], refuseCommit: false, sheetStuck: false,
     loginFlow: false, loginEmails: [], commitDelayMs: 0, createDelayMs: 0, slowPostback: false,
-    detailStuck: false, detailOverlay: false, slowDetail: false, slowDownload: false,
+    detailStuck: false, detailOverlay: false, slowDetail: false, slowDownload: false, covered: false,
   };
 
   const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
@@ -330,18 +339,21 @@ ${sheet()}
          <h2>My Documents (${DOCS.length})</h2>${DOCS.map(card).join('')}`
       : `<a href="/luz/faces/instances/x/ch.klara.epostbusiness.LetterStorage/LetterStorage.xhtml">Go to Storage</a>
          <h2>Letters (${LETTERS.length})</h2>${LETTERS.map(card).join('')}`;
+    const covered = `${body.replaceAll('class="letter-action-menu"', `class="letter-action-menu" data-next="/signin?code=${IN_ADDRESS}&amp;state=${IN_ADDRESS}"`)}
+      <div style="position:fixed;inset:0;z-index:9"></div>`;
     const title = isStorage ? 'Storage' : 'DigitalLetterboxOverview';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     // The real app lands on a dashboard first; the automation clicks through.
     res.end(u.pathname === '/'
       ? page('dashboard', `<a href="/luz/faces/instances/x/ch.klara.epostbusiness.DigitalLetterboxOverview/DigitalLetterboxOverview.xhtml">Digital Letterbox</a>`)
-      : page(title, body));
+      : page(title, state.covered ? covered : body));
   });
 
   return new Promise(r => srv.listen(0, '127.0.0.1', () => r({
     base: `http://127.0.0.1:${srv.address().port}`,
     state,
     NFD,
+    IN_ADDRESS,
     close: () => new Promise(x => srv.close(x)),
   })));
 }

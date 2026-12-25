@@ -329,6 +329,34 @@ describe('safety', () => {
     assert.ok(raw.includes('***'), 'and it is visible that something was removed');
   });
 
+  test('a key that makes no header is not quoted, in no answer and not on stderr', async () => {
+    // A key that was pasted with a line break in it. fetch refuses it as a
+    // header and names the whole value in its message, and that message is the
+    // reason the API counts as unavailable: two tools passed it on as a hint
+    // the way it was, and so did the trace on stderr.
+    const halves = ['example-first-half', 'example-second-half'];
+    const s = await startServer({
+      EPOST_API_BASE: mock.base, EPOST_TRANSPORT: 'api', EPOST_DEBUG: '1',
+      EPOST_API_PASSWORD: '', EPOST_SWISSID_USER: '', EPOST_API_KEY: halves.join('\n'),
+    });
+    try {
+      const said = {};
+      for (const [tool, args] of [
+        ['epost_search', { keyword: 'Invoice' }],
+        ['epost_get_letter', { letter_id: 'inbox-1' }],
+        ['epost_letter_text', { letter_id: 'inbox-1' }],
+        ['epost_settings', {}],
+      ]) said[tool] = (await s.call(tool, args)).raw;
+      said.stderr = s.stderr();
+      for (const [where, what] of Object.entries(said)) {
+        assert.match(what, /invalid header value/, `${where} does not say what is wrong: ${what.slice(0, 200)}`);
+        for (const half of halves) assert.ok(!what.includes(half), `the key is in ${where}`);
+      }
+    } finally {
+      s.stop();
+    }
+  });
+
   test('never echoes the password or the token', async () => {
     const { data } = await srv.call('epost_settings');
     const blob = JSON.stringify(data) + srv.stderr();
